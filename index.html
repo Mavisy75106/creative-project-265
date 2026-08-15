@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>Homomorphic Encryption for Private AI</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0a0e17;color:#c8d0e0;font-family:'Segoe UI',system-ui,sans-serif;overflow-x:hidden}
+#app{max-width:960px;margin:0 auto;padding:12px}
+h1{text-align:center;font-size:1.3rem;color:#7df;font-weight:300;letter-spacing:2px;padding:8px 0 4px}
+.subtitle{text-align:center;font-size:.7rem;color:#556;padding:0 0 8px}
+#mode-bar{display:flex;gap:4px;justify-content:center;padding:8px 0}
+#mode-bar button{background:#151b2e;color:#8892a8;border:1px solid #253050;padding:7px 10px;border-radius:6px;cursor:pointer;font-size:.75rem;transition:all .2s}
+#mode-bar button.active{background:#1a2744;color:#7df;border-color:#4488cc;box-shadow:0 0 10px #4488cc33}
+#mode-bar button:hover{border-color:#4488cc}
+canvas{display:block;margin:0 auto;background:#0d1220;border:1px solid #1a2240;border-radius:8px;touch-action:none}
+#hud{display:flex;justify-content:space-between;padding:6px 0;font-size:.65rem;color:#556}
+#log{background:#0d1220;border:1px solid #1a2240;border-radius:6px;padding:8px;font-size:.6rem;height:70px;overflow-y:auto;color:#4a5570;font-family:monospace}
+#log div{padding:1px 0;border-bottom:1px solid #111828}
+#controls{display:flex;gap:6px;justify-content:center;padding:8px 0;flex-wrap:wrap}
+#controls button{background:#1a2744;color:#7df;border:1px solid #2a3a60;padding:6px 14px;border-radius:5px;cursor:pointer;font-size:.7rem}
+#controls button:hover{background:#253560}
+#controls button:active{transform:scale(.97)}
+.info{font-size:.6rem;color:#3a4a6a;text-align:center;padding:4px 0}
+</style>
+</head>
+<body>
+<div id="app">
+<h1>🔐 HOMOMORPHIC ENCRYPTION</h1>
+<div class="subtitle">Private AI — Compute on Encrypted Data</div>
+<div id="mode-bar">
+<button class="active" data-mode="0">Pipeline</button>
+<button data-mode="1">Circuit</button>
+<button data-mode="2">Performance</button>
+<button data-mode="3">Lab</button>
+</div>
+<canvas id="c"></canvas>
+<div id="hud"><span id="hudL">MODE: Pipeline</span><span id="hudR"></span></div>
+<div id="log"></div>
+<div id="controls"></div>
+<div class="info" id="info"></div>
+</div>
+<script>
+// Seeded PRNG
+function PRNG(s){this.s=s|0}
+PRNG.prototype.next=function(){this.s=(this.s*1664525+1013904223)|0;return(this.s>>>0)/4294967296};
+PRNG.prototype.int=function(a,b){return a+Math.floor(this.next()*(b-a))};
+PRNG.prototype.pick=function(a){return a[this.next()*a.length|0]};
+var R=new PRNG(42);
+
+var canvas=document.getElementById('c'),ctx=canvas.getContext('2d');
+var W=900,H=420;
+canvas.width=W;canvas.height=H;
+
+var MODE_NAMES=['Pipeline','Circuit','Performance','Lab'];
+var currentMode=0;
+var particles=[];
+var time=0;
+var logDiv=document.getElementById('log');
+var controlDiv=document.getElementById('controls');
+var infoDiv=document.getElementById('info');
+
+var stages=['Plaintext','Encrypt','Ciphertext\nCompute','Decrypt','Result'];
+var stageColors=['#4fc3f7','#ab47bc','#26c681','#ffa726','#66bb6a'];
+var stageX=[.08,.3,.5,.7,.92];
+
+var gates=[];
+for(var i=0;i<12;i++){
+gates.push({x:.08+(i%4)*.22,y:.2+(i/4)*.55,type:i<3?'add':i<8?'mul':'rot',val:R.next()*.5+.2,active:false,timer:0});
+}
+
+var perfData=[
+{name:'Cleartext GPT',speed:100,mem:20,cost:10,privacy:15},
+{name:'Paillier HE',speed:12,mem:45,cost:55,privacy:80},
+{name:'BFV (TFHE)',speed:18,mem:50,cost:60,privacy:85},
+{name:'CKKS (Approx)',speed:25,mem:55,cost:45,privacy:75},
+{name:'SEAL v4',speed:22,mem:48,cost:50,privacy:82},
+{name:'OpenFHE',speed:15,mem:52,cost:65,privacy:88}
+];
+
+var labInput=null,labComputing=false,labResult=null,labParticles=[];
+var labTarget=null;
+
+function addLog(m){
+var d=document.createElement('div');
+d.textContent='[ '+new Date().toLocaleTimeString()+' ] '+m;
+logDiv.prepend(d);
+if(logDiv.children.length>50)logDiv.removeChild(logDiv.lastChild);
+}
+
+function setControls(m){
+controlDiv.innerHTML='';
+if(m===0){
+var b=document.createElement('button');b.textContent='▶ Start Pipeline';b.onclick=function(){startPipeline()};controlDiv.appendChild(b);
+var b2=document.createElement('button');b2.textContent='⏸ Pause';b2.onclick=function(){pipelineRunning=false};controlDiv.appendChild(b2);
+}else if(m===1){
+var b=document.createElement('button');b.textContent='▶ Simulate Circuit';b.onclick=function(){startCircuit()};controlDiv.appendChild(b);
+}else if(m===2){
+var b=document.createElement('button');b.textContent='⟳ Refresh Data';b.onclick=function(){perfData.forEach(function(d){d.speed=R.next()*30+10;d.cost=R.next()*40+30});draw()};controlDiv.appendChild(b);
+}else if(m===3){
+infoDiv.textContent='Click or tap the canvas to inject plaintext. Watch it encrypt, compute, and decrypt.';
+}
+}
+
+// PARTICLES
+function spawnParticle(x,y,color,spd,angle){
+particles.push({x:x||0,y:y||0,vx:Math.cos(angle||0)*spd,vy:Math.sin(angle||0)*spd,color:color||'#4fc3f7',life:1,r:.8+R.next()*.5,trail:[]});
+}
+
+function startPipeline(){
+addLog('🚀 Pipeline initialization — loading 256-bit encryption keys');
+for(var i=0;i<30;i++){
+setTimeout(function(){
+spawnParticle(W*.08,H*.5,stageColors[0],1.5+R.next());
+},i*80);
+}
+}
+
+function startCircuit(){
+addLog('⚡ Circuit simulation starting — 12 gates, 47 operations');
+gates.forEach(function(g){g.active=true;g.timer=0});
+}
+
+function drawBG(){
+ctx.fillStyle='#0d1220';ctx.fillRect(0,0,W,H);
+// Grid
+ctx.strokeStyle='#141c2e';ctx.lineWidth=.5;
+for(var x=0;x<W;x+=40){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke()}
+for(var y=0;y<H;y+=40){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke()}
+}
+
+function drawParticles(){
+for(var i=particles.length-1;i>=0;i--){
+var p=particles[i];
+p.x+=p.vx;p.y+=p.vy;
+p.trail.push({x:p.x,y:p.y,a:1});
+if(p.trail.length>12)p.trail.shift();
+for(var j=0;j<p.trail.length;j++){
+p.trail[j].a*=.85;
+}
+ctx.globalAlpha=p.life;
+// Trail
+for(var j=0;j<p.trail.length;j++){
+ctx.beginPath();ctx.arc(p.trail[j].x,p.trail[j].y,1.2,j*0,j*0+6);ctx.fillStyle=p.color;ctx.globalAlpha=p.trail[j].a*.4*p.life;ctx.fill();
+}
+// Head
+ctx.globalAlpha=p.life;
+ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,6.28);ctx.fillStyle=p.color;ctx.fill();
+ctx.beginPath();ctx.arc(p.x,p.y,p.r*3,0,6.28);ctx.fillStyle=p.color.replace(')',',0.15)').replace('rgb','rgba');ctx.fill();
+if(p.x>W+20||p.x<-20||p.y>H+20||p.y<-20||p.life<=0)particles.splice(i,1);
+}
+ctx.globalAlpha=1;
+}
+
+function drawPipeline(){
+ctx.fillStyle='#c8d0e0';ctx.font='11px monospace';ctx.textAlign='center';
+for(var i=0;i<5;i++){
+var sx=W*stageX[i],sy=H*.15;
+ctx.fillStyle=stageColors[i];
+ctx.fillText(stages[i].replace('\n','\n'),sx,sy);
+// Node box
+ctx.strokeStyle=stageColors[i];ctx.lineWidth=2;ctx.strokeRect(sx-45,H*.22,90,50);
+ctx.fillStyle=stageColors[i]+'22';ctx.fillRect(sx-45,H*.22,90,50);
+ctx.fillStyle=stageColors[i];ctx.font='9px monospace';
+ctx.fillText(['256b','AES-256','BFV','CKKS','Decode'][i],sx,H*.22+30);
+// Arrows between
+if(i<4){
+ctx.strokeStyle='#2a3a50';ctx.lineWidth=1;
+ctx.setLineDash([4,4]);
+ctx.beginPath();ctx.moveTo(sx+50,H*.35);ctx.lineTo(W*stageX[i+1]-50,H*.35);ctx.stroke();
+ctx.setLineDash([]);
+// Arrow head
+ctx.fillStyle='#2a3a50';
+var ax=W*stageX[i+1]-55,ay=H*.35;
+ctx.beginPath();ctx.moveTo(ax+8,ay);ctx.lineTo(ax-4,ay-5);ctx.lineTo(ax-4,ay+5);ctx.closePath();ctx.fill();
+}
+}
+// Connection lines
+ctx.strokeStyle='#1a2744';ctx.lineWidth=.5;
+for(var j=0;j<5;j++){
+ctx.beginPath();ctx.moveTo(W*stageX[j],H*.47);ctx.lineTo(W*stageX[j],H*.85);ctx.stroke();
+}
+ctx.fillStyle='#3a4a60';ctx.font='9px monospace';ctx.textAlign='left';
+ctx.fillText('Data flow → Encrypted → Computed → Decrypted',10,H-15);
+}
+
+function drawCircuit(){
+ctx.textAlign='center';
+ctx.fillStyle='#7df';ctx.font='11px monospace';ctx.fillText('Homomorphic Circuit: f(x₁,x₂,...) = Σ(xᵢ · wᵢ) + b',W/2,14);
+// Draw gates
+for(var i=0;i<gates.length;i++){
+var g=gates[i];
+var pulse=g.active?Math.sin(time*3+g.timer)*.3+.7:1;
+ctx.globalAlpha=.7*pulse;
+ctx.strokeStyle=g.active?'#26c681':'#2a3a50';
+ctx.lineWidth=g.active?2:1;
+ctx.beginPath();
+if(g.type==='add'){
+ctx.moveTo(g.x*W-10,g.y*H);ctx.lineTo(g.x*W+10,g.y*H);ctx.lineTo(g.x*W,g.y*H-8);ctx.lineTo(g.x*W,g.y*H+8);ctx.closePath();
+ctx.stroke();
+if(g.active){ctx.fillStyle='#26c68133';ctx.fill()}
+}else if(g.type==='mul'){
+ctx.beginPath();ctx.arc(g.x*W,g.y*H,12,0,6.28);ctx.stroke();
+if(g.active){ctx.fillStyle='#ffa72633';ctx.fill()}
+}else{
+ctx.beginPath();
+ctx.moveTo(g.x*W,g.y*H-10);ctx.lineTo(g.x*W+8,g.y*H);ctx.lineTo(g.x*W,g.y*H+10);ctx.lineTo(g.x*W-8,g.y*H);ctx.closePath();
+ctx.stroke();
+}
+ctx.globalAlpha=1;
+// Label
+ctx.fillStyle='#4a5570';ctx.font='8px monospace';
+ctx.fillText(['+','×','↻'][g.type==='add'?0:g.type==='mul'?1:2],g.x*W,g.y*H+3);
+}
+// Gate connections
+ctx.strokeStyle='#1a2744';ctx.lineWidth=.5;ctx.setLineDash([3,3]);
+for(var i=0;i<gates.length-1;i++){
+ctx.beginPath();ctx.moveTo(gates[i].x*W,gates[i].y*H);ctx.lineTo(gates[i+1].x*W,gates[i+1].y*H);ctx.stroke();
+}
+ctx.setLineDash([]);
+}
+
+function drawPerformance(){
+ctx.textAlign='center';
+ctx.fillStyle='#7df';ctx.font='11px monospace';ctx.fillText('Performance Comparison: HE vs Cleartext Inference',W/2,14);
+var barH=H*.13;
+for(var i=0;i<perfData.length;i++){
+var d=perfData[i];
+var barX=W*.08;var barW=W*.84;
+var by=20+i*barH;
+// Background bars for speed, cost, privacy
+var cols=['#4fc3f7','#ffa726','#66bb6a'];
+var labels=['Speed (tokens/s)','Cost ($/1M tokens)','Privacy Score'];
+for(var j=0;j<3;j++){
+var val=d[j===0?'speed':j===1?'cost':'privacy'];
+var bw=val/100*barW*.3;
+ctx.fillStyle=cols[j]+'33';
+ctx.fillRect(barX+j*barW*.33+10,by+8,bw,12);
+ctx.fillStyle=cols[j];
+ctx.fillRect(barX+j*barW*.33+10,by+8,bw,12);
+}
+// Label
+ctx.fillStyle='#8892a8';ctx.font='10px monospace';ctx.textAlign='left';
+ctx.fillText(d.name,barX,by+30);
+ctx.fillStyle='#4a5570';ctx.font='8px monospace';
+ctx.fillText('Speed:'+d.speed.toFixed(0),barX,by+42);
+ctx.fillText('Cost:'+d.cost.toFixed(0),barX+60,by+42);
+ctx.fillText('Privacy:'+d.privacy.toFixed(0),barX+120,by+42);
+}
+// Legend
+ctx.textAlign='right';ctx.fillStyle='#3a4a60';ctx.font='8px monospace';
+ctx.fillText('■ Speed ■ Cost ■ Privacy',W-10,H-10);
+}
+
+function drawLab(){
+ctx.textAlign='center';
+ctx.fillStyle='#7df';ctx.font='11px monospace';ctx.fillText('Interactive Lab — Click to inject plaintext data',W/2,14);
+// Draw lab grid
+ctx.strokeStyle='#141c2e';ctx.lineWidth=.5;
+var gridX=W*.1,gridY=H*.2,gridW=W*.8,gridH=H*.6;
+for(var x=0;x<=10;x++){ctx.beginPath();ctx.moveTo(gridX+x*gridW/10,gridY);ctx.lineTo(gridX+x*gridW/10,gridY+gridH);ctx.stroke()}
+for(var y=0;y<=10;y++){ctx.beginPath();ctx.moveTo(gridX,gridY+y*gridH/10);ctx.lineTo(gridX+gridW,gridY+y*gridH/10);ctx.stroke()}
+// Encryption zone label
+ctx.fillStyle='#3a4a60';ctx.font='9px monospace';ctx.textAlign='center';
+ctx.fillText('ENCRYPT (BFV Scheme)',W/2,gridY-5);
+ctx.fillText('COMPUTE (Add × Scalar)',W/2,gridY+gridH/2);
+ctx.fillText('DECRYPT (CKKS)',W/2,gridY+gridH+12);
+if(labComputing){
+// Show encrypted particles moving through stages
+for(var i=0;i<labParticles.length;i++){
+var lp=labParticles[i];
+var phase=lp.phase;
+var px=gridX+phase*(gridW);
+var py=gridY+gridH/2+Math.sin(time*5+i)*20;
+ctx.beginPath();ctx.arc(px,py,2,0,6.28);
+ctx.fillStyle=lp.phase<.33?'#4fc3f7':lp.phase<.66?'#ab47bc':'#26c681';
+ctx.fill();
+}
+if(Math.floor(time*3)%5===0&&labParticles.length<20){
+labParticles.push({phase:0,vy:R.next()-.5});
+}
+for(var j=0;j<labParticles.length;j++){
+labParticles[j].phase+=.003;
+if(labParticles[j].phase>1)labParticles[j].phase=0;
+}
+}
+}
+
+function draw(){
+drawBG();
+if(currentMode===0)drawPipeline();
+else if(currentMode===1)drawCircuit();
+else if(currentMode===2)drawPerformance();
+else if(currentMode===3)drawLab();
+drawParticles();
+}
+
+function update(){
+time+=.016;
+// Pipeline auto-animate
+if(currentMode===0){
+if(time%2<.016){
+spawnParticle(W*.08,H*.4,stageColors[0],1.2+R.next()*.5,0);
+}
+for(var i=particles.length-1;i>=0;i--){
+var p=particles[i];
+for(var s=0;s<stageX.length-1;s++){
+var fromW=W*stageX[s],toW=W*stageX[s+1];
+if(p.x>fromW&&p.x<toW){
+var t=(p.x-fromW)/(toW-fromW);
+p.vy+=(H*.35-p.y)*.002;
+if(t>.9){
+p.color=stageColors[s+1];
+}
+}
+}
+p.vy*=.98;p.vx*=.99;
+}
+// Spawn more if few
+if(particles.length<10&&time%1<.016){
+for(var k=0;k<3;k++)spawnParticle(W*.08,H*.4+R()*H*.3,stageColors[R.int(0,1)],1.5,0);
+}
+}
+// Circuit animation
+if(currentMode===1){
+for(var i=0;i<gates.length;i++){
+if(gates[i].active){
+gates[i].timer+=.016;
+if(Math.floor(gates[i].timer*10)%8===0){
+spawnParticle(gates[i].x*W,gates[i].y*H,'#26c681',.8,R.next()*.4-.2);
+}
+}
+}
+}
+draw();
+requestAnimationFrame(update);
+}
+
+// MODE SWITCHING
+var modeBtns=document.querySelectorAll('#mode-bar button');
+modeBtns.forEach(function(btn){
+btn.addEventListener('click',function(){
+modeBtns.forEach(function(b){b.classList.remove('active')});
+this.classList.add('active');
+currentMode=parseInt(this.dataset.mode);
+setControls(currentMode);
+infoDiv.textContent=currentMode===0?'Animated pipeline showing data flow through encryption → compute → decryption.':
+currentMode===1?'Homomorphic gates: + (addition) × (multiplication) ↻ (rotation). Click to simulate.':
+currentMode===2?'Benchmark comparison across 6 frameworks. Speed, cost, and privacy tradeoffs.':
+'Click or tap the canvas to inject plaintext tokens into the HE computation pipeline.';
+addLog('📋 Mode switched to: '+MODE_NAMES[currentMode]);
+});
+});
+
+// CLICK HANDLER for Lab mode
+canvas.addEventListener('click',function(e){
+if(currentMode!==3)return;
+var rect=canvas.getBoundingClientRect();
+var scaleX=W/rect.width,scaleY=H/rect.height;
+var mx=(e.clientX-rect.left)*scaleX;
+var my=(e.clientY-rect.top)*scaleY;
+labComputing=true;
+addLog('🔬 Lab: Click at ('+mx.toFixed(0)+','+my.toFixed(0)+') — injecting 4 token batch');
+for(var i=0;i<12;i++){
+spawnParticle(mx,my,'#4fc3f7',1+R.next(),R.next()*6.28);
+}
+labParticles=[];
+for(var j=0;j<8;j++){
+labParticles.push({phase:R.next()*.3,vy:R.random()});
+}
+});
+canvas.addEventListener('touchstart',function(e){
+e.preventDefault();
+if(currentMode!==3)return;
+var t=e.touches[0];
+var rect=canvas.getBoundingClientRect();
+var mx=(t.clientX-rect.left)*(W/rect.width);
+var my=(t.clientY-rect.top)*(H/rect.height);
+labComputing=true;
+addLog('🔬 Lab: Touch at ('+mx.toFixed(0)+','+my.toFixed(0)+') — injecting batch');
+for(var i=0;i<12;i++)spawnParticle(mx,my,'#4fc3f7',1+R.next(),R.random()*6.28);
+labParticles=[];
+for(var j=0;j<8;j++)labParticles.push({phase:R.next()*.3,vy:R.random()});
+});
+
+setControls(0);
+update();
+</script>
+</body>
+</html>
